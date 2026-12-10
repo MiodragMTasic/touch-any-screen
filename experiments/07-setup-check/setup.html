@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Setup check</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#e8eaed;font-family:-apple-system,system-ui,sans-serif;overflow:hidden}
+  #ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;background:#0b0d10}
+  h1{font-size:44px;margin:0 0 10px}
+  p,li{font-size:20px;line-height:1.5;opacity:.9}
+  ol{text-align:left;max-width:820px;margin:8px auto}
+  button{margin:14px 8px 0;font:600 22px -apple-system,system-ui;padding:14px 30px;border-radius:14px;border:0;background:#35d07f;color:#04130b;cursor:pointer}
+  button.alt{background:#2a2f37;color:#e8eaed}
+  button:disabled{opacity:.4}
+  select{font-size:18px;padding:8px;border-radius:8px;margin-top:8px}
+  #pv{width:560px;max-width:60vw;border-radius:12px;background:#111;margin-top:12px}
+  #stage{position:fixed;inset:0;display:none;background:#000}
+  #cv{position:absolute;inset:0;width:100%;height:100%}
+  #hud{position:fixed;top:14px;left:50%;transform:translateX(-50%);font-size:18px;opacity:.75;white-space:nowrap}
+  #mini{position:fixed;left:50%;bottom:16px;width:260px;margin-left:-130px;border-radius:10px;opacity:.9;display:none}
+  #center{position:fixed;left:0;right:0;top:38%;text-align:center;font-size:30px;pointer-events:none}
+  .bad{color:#ff5d5d}.ok{color:#35d07f}
+  table{margin:10px auto;font-size:18px;border-spacing:14px 2px;text-align:left}
+</style></head><body>
+<div id="ui">
+  <h1>Setup check</h1>
+  <div id="intro">
+    <ol><li>Put the iPhone where you would naturally want it, back camera facing the laptop screen, locked. Any position is fine to start.</li><li>The page shows you live what the phone sees and tells you how to move it.</li><li>Then it asks you to touch nine spots, so we learn where tracking is good and bad from that position.</li><li>You can repeat with the phone or lid moved. Every round is saved.</li></ol>
+    <button id="perm">Turn on camera</button>
+  </div>
+  <div id="pick" style="display:none">
+    <div><select id="cams"></select></div>
+    <video id="pv" muted playsinline></video>
+    <p id="pvnote">Pick the iPhone camera.</p>
+    <button id="calib" disabled>Start setup check</button>
+    <p id="load" style="font-size:16px;opacity:.6">Loading hand tracker…</p>
+  </div>
+</div>
+<div id="stage"><canvas id="cv"></canvas><div id="hud"></div><div id="center"></div><canvas id="mini"></canvas></div>
+<video id="vid" muted playsinline style="display:none"></video>
+<script type="module">
+import {HandLandmarker,FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const log={ua:navigator.userAgent,events:[],calib:null,targets:[],errors:[]};
+const note=(type,x)=>log.events.push(Object.assign({t:performance.now(),type},x||{}));
+async function post(name,body){try{const r=await fetch('/upload?name='+name,{method:'POST',body});return r.ok}catch(e){log.errors.push(String(e));return false}}
+addEventListener('error',e=>log.errors.push(String(e.message)));
+addEventListener('unhandledrejection',e=>log.errors.push('rej '+String(e.reason)));
+
+let stream,hl=null,delegate='?',Hm=null;
+const vid=$('vid'),pv=$('pv'),cv=$('cv'),g=cv.getContext('2d'),mini=$('mini'),mg=mini.getContext('2d');
+
+// ---------- hand tracker ----------
+(async()=>{
+  try{
+    const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const model="https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+    const mk=d=>HandLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:model,delegate:d},runningMode:'VIDEO',numHands:2,
+      minHandDetectionConfidence:0.4,minHandPresenceConfidence:0.4,minTrackingConfidence:0.4});
+    try{hl=await mk('GPU');delegate='GPU'}catch(e){log.errors.push('gpu '+e);hl=await mk('CPU');delegate='CPU'}
+    log.delegate=delegate;$('load').textContent='Hand tracker ready ('+delegate+').';ready();
+  }catch(e){log.errors.push('hl '+e);$('load').innerHTML='<span class="bad">Hand tracker failed to load: '+e+'</span>'}
+})();
+function ready(){$('calib').disabled=!(hl&&stream)}
+
+// ---------- camera ----------
+async function openCam(id){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:Object.assign({width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},id?{deviceId:{exact:id}}:{})});
+  vid.srcObject=stream;pv.srcObject=stream;await vid.play();await pv.play();
+  const tr=stream.getVideoTracks()[0];log.camLabel=tr.label;log.camSettings=tr.getSettings();ready();
+}
+$('perm').onclick=async()=>{
+  try{await openCam()}catch(e){$('intro').insertAdjacentHTML('beforeend','<p class="bad">Camera failed: '+e+'</p>');return}
+  const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+  log.cams=devs.map(d=>d.label);
+  const sel=$('cams');sel.innerHTML=devs.map(d=>'<option value="'+d.deviceId+'">'+d.label+'</option>').join('');
+  const ip=devs.find(d=>/iphone/i.test(d.label)&&!/desk view/i.test(d.label));
+  if(ip){sel.value=ip.deviceId;try{await openCam(ip.deviceId)}catch(e){log.errors.push('ip '+e)}}
+  else $('pvnote').innerHTML='<span class="bad">No iPhone camera found.</span> Lock the phone, hold it landscape near the Mac, then pick it in the list.';
+  sel.onchange=()=>openCam(sel.value).catch(e=>log.errors.push('sel '+e));
+  $('intro').style.display='none';$('pick').style.display='block';
+};
+
+// ---------- homography (least squares, h33=1) ----------
+function solveH(src,dst){ // src: camera px, dst: screen px
+  const n=8,A=Array.from({length:n},()=>new Float64Array(n+1));
+  const s=1/1000;
+  for(let k=0;k<src.length;k++){const x=src[k][0]*s,y=src[k][1]*s,u=dst[k][0]*s,v=dst[k][1]*s;
+    const r1=[x,y,1,0,0,0,-u*x,-u*y],r2=[0,0,0,x,y,1,-v*x,-v*y];
+    for(const[r,b]of[[r1,u],[r2,v]])for(let i=0;i<n;i++){for(let j=0;j<n;j++)A[i][j]+=r[i]*r[j];A[i][n]+=r[i]*b}}
+  for(let i=0;i<n;i++){let p=i;for(let r=i+1;r<n;r++)if(Math.abs(A[r][i])>Math.abs(A[p][i]))p=r;[A[i],A[p]]=[A[p],A[i]];
+    if(Math.abs(A[i][i])<1e-12)return null;
+    for(let r=0;r<n;r++)if(r!==i){const f=A[r][i]/A[i][i];for(let c=i;c<=n;c++)A[r][c]-=f*A[i][c]}}
+  const h=A.map((r,i)=>r[n]/r[i]);
+  return[h[0],h[1],h[2]/s,h[3],h[4],h[5]/s,h[6]*s,h[7]*s,1];
+}
+window.__t={solveH,applyH:(h,x,y)=>applyH(h,x,y)};
+const applyH=(h,x,y)=>{const w=h[6]*x+h[7]*y+1;return[(h[0]*x+h[1]*y+h[2])/w,(h[3]*x+h[4]*y+h[5])/w]};
+
+// ---------- frame grabbing ----------
+const gc=document.createElement('canvas'),gg=gc.getContext('2d',{willReadFrequently:true});
+function grab(){const w=vid.videoWidth,h=vid.videoHeight;gc.width=w;gc.height=h;gg.drawImage(vid,0,0,w,h);
+  const d=gg.getImageData(0,0,w,h).data,o=new Float32Array(w*h);for(let i=0,j=0;i<o.length;i++,j+=4)o[i]=(d[j]+2*d[j+1]+d[j+2])/4;return{o,w,h}}
+function fit(){cv.width=innerWidth*devicePixelRatio;cv.height=innerHeight*devicePixelRatio;g.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0)}
+const snap=(q=0.75)=>new Promise(r=>{gg.drawImage(vid,0,0);gc.toBlob(r,'image/jpeg',q)});
+const Q=4,SQ=70,NAMES=['top-left','top-right','bottom-right','bottom-left'];
+const S={mode:'idle',flash:false,active:-1,corners:[null,null,null,null],rc:null,bbox:null,lag:150,advice:'',checks:[],metrics:null,cycle:0,fails:0,round:0,hold:null,results:null,tips:[],busy:false};
+const cornerPos=i=>{const W=innerWidth,H=innerHeight,h=SQ/2;return[[h,h],[W-h,h],[W-h,H-h],[h,H-h]][i]};
+let holdBuf=[],holdFrames=0,holdSeen=0,lastVT=-1;
+
+// ---------- find the screen (one white flash) ----------
+async function flashMask(){
+  S.active=-1;S.flash=false;S.busy=true;await sleep(450);const ref=grab(),w=ref.w,h=ref.h;S.flash=true;const tw=performance.now();let lag=null;
+  for(let k=0;k<40;k++){await sleep(40);const f=grab();let s=0,c=0;for(let i=0;i<f.o.length;i+=97){s+=f.o[i]-ref.o[i];c++}if(s/c>8){lag=performance.now()-tw;break}}
+  S.lag=lag==null?300:Math.min(lag,400);await sleep(500);const wh=grab();S.flash=false;
+  const d=new Float32Array(w*h);for(let i=0;i<d.length;i++)d[i]=wh.o[i]-ref.o[i];
+  const srt=Float32Array.from(d).sort(),th=0.4*srt[Math.floor(srt.length*0.99)];
+  const gw=Math.floor(w/Q),gh=Math.floor(h/Q),on=new Uint8Array(gw*gh);
+  for(let y=0;y<gh;y++)for(let x=0;x<gw;x++)if(d[(y*Q+1)*w+x*Q+1]>th)on[y*gw+x]=1;
+  const lab=new Int32Array(gw*gh),st=new Int32Array(gw*gh);let best=0,bestN=0,cur=0;
+  for(let i=0;i<on.length;i++)if(on[i]&&!lab[i]){cur++;let n=0,sp=0;st[sp++]=i;lab[i]=cur;
+    while(sp){const p=st[--sp];n++;const x=p%gw,y=(p/gw)|0;
+      if(x>0&&on[p-1]&&!lab[p-1]){lab[p-1]=cur;st[sp++]=p-1}if(x<gw-1&&on[p+1]&&!lab[p+1]){lab[p+1]=cur;st[sp++]=p+1}
+      if(y>0&&on[p-gw]&&!lab[p-gw]){lab[p-gw]=cur;st[sp++]=p-gw}if(y<gh-1&&on[p+gw]&&!lab[p+gw]){lab[p+gw]=cur;st[sp++]=p+gw}}
+    if(n>bestN){bestN=n;best=cur}}
+  let tl=null,tr=null,br=null,bl=null,a=1e9,b=-1e9,c=-1e9,e=1e9,x0=1e9,x1=-1,y0=1e9,y1=-1;
+  for(let i=0;i<lab.length;i++)if(best&&lab[i]===best){const x=(i%gw)*Q+Q/2,y=((i/gw)|0)*Q+Q/2;
+    if(x+y<a){a=x+y;tl=[x,y]}if(x-y>b){b=x-y;tr=[x,y]}if(x+y>c){c=x+y;br=[x,y]}if(x-y<e){e=x-y;bl=[x,y]}
+    if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+  const frac=bestN/(gw*gh);S.rc=frac>0.015?[tl,tr,br,bl]:null;S.bbox=frac>0.015?[x0,y0,x1,y1]:null;S.maskFrac=frac;await sleep(450);S.busy=false;
+}
+// ---------- blink one corner square and find it near where the flash said that corner is ----------
+async function measureCorner(i){
+  const wait=Math.max(200,Math.min(600,S.lag*1.5+120));S.active=-1;await sleep(wait);const r=grab();S.active=i;await sleep(wait);const f=grab();S.active=-1;
+  if(!S.rc)return{ok:false};const w=f.w,h=f.h,[x0,y0,x1,y1]=S.bbox,rx=0.2*(x1-x0)+20,ry=0.2*(y1-y0)+20,c0=S.rc[i];
+  const ax=Math.max(0,Math.floor(c0[0]-rx)),bx=Math.min(w-Q,Math.ceil(c0[0]+rx)),ay=Math.max(0,Math.floor(c0[1]-ry)),by=Math.min(h-Q,Math.ceil(c0[1]+ry));
+  let pm=0,px=-1,py=-1;for(let y=ay;y<by;y+=Q)for(let x=ax;x<bx;x+=Q){let s=0;for(let yy=0;yy<Q;yy++)for(let xx=0;xx<Q;xx++){const k=(y+yy)*w+x+xx;s+=f.o[k]-r.o[k]}s/=Q*Q;if(s>pm){pm=s;px=x;py=y}}
+  let sw=0,cx=0,cy=0,cnt=0;if(px>=0){const R=22;for(let y=Math.max(0,py-R);y<Math.min(h,py+R);y++)for(let x=Math.max(0,px-R);x<Math.min(w,px+R);x++){const v=f.o[y*w+x]-r.o[y*w+x];if(v>0.4*pm){sw+=v;cx+=v*x;cy+=v*y;cnt++}}}
+  return{ok:pm>30&&cnt>=6,cx:sw?cx/sw:null,cy:sw?cy/sw:null,pm,cnt};
+}
+function assess(){
+  const c=S.corners,w=vid.videoWidth,h=vid.videoHeight,miss=c.map((v,i)=>v?null:NAMES[i]).filter(Boolean),checks=[];let advice='';
+  checks.push([miss.length===0,'All four corners of the screen are visible'+(miss.length?' (missing: '+miss.join(', ')+')':'')]);
+  let m=null;
+  if(!miss.length){const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]),top=d(c[0],c[1]),bot=d(c[3],c[2]),left=d(c[0],c[3]),right=d(c[1],c[2]);
+    const xs=c.map(p=>p[0]),ys=c.map(p=>p[1]),minx=Math.min(...xs),maxx=Math.max(...xs),miny=Math.min(...ys),maxy=Math.max(...ys);
+    m={fillW:(maxx-minx)/w,fillH:(maxy-miny)/h,marginL:minx/w,marginR:1-maxx/w,marginT:miny/h,marginB:1-maxy/h,sideRatio:left/right,topBottom:top/bot,tilt:Math.atan2(c[1][1]-c[0][1],c[1][0]-c[0][0])*180/Math.PI};
+    const big=m.fillW>=0.4,room=m.marginR>=0.22&&m.marginL>=0.05&&m.marginT>=0.04&&m.marginB>=0.12,steady=S.drift==null||S.drift<6,side=m.sideRatio>0.75&&m.sideRatio<1.33,up=m.topBottom>0.72,lvl=Math.abs(m.tilt)<8;
+    checks.push([big,'Screen is large enough in the picture ('+Math.round(m.fillW*100)+'% of its width)']);
+    checks.push([steady,'Phone is steady'+(S.drift==null?'':' (moved '+Math.round(S.drift)+' px since last check)')]);checks.push([room,'Room for your right hand: needs 22% free on the right, has '+Math.round(m.marginR*100)+'% (below the screen: '+Math.round(m.marginB*100)+'%)']);
+    checks.push([side,'Phone is centred, not off to one side']);checks.push([up,'Phone is not looking up too steeply']);checks.push([lvl,'Phone is level']);
+    if(!steady)advice='The phone is moving. Rest it against something solid. It cannot be hand-held.';else if(!room)advice=m.marginR<0.22?(m.fillW>0.62?'Your right hand would be cut off. Move the phone back so the screen looks smaller.':'Your right hand would be cut off. Turn the phone a little to the right, so the screen sits left of centre.'):m.marginB<0.12?'Tilt the phone down a little so more of the keyboard shows.':'Too tight. Move the phone back a little.';
+    else if(!big)advice='The screen is small in the picture. Move the phone closer.';
+    else if(!side)advice=m.sideRatio>1?'The phone is too far left. Slide it toward the centre.':'The phone is too far right. Slide it toward the centre.';
+    else if(!up)advice='The phone is looking up steeply. Raise the phone, or tilt the lid toward you a little.';
+    else if(!lvl)advice='The phone is rotated. Level it.';
+    else advice='Framing looks good. Press SPACE to test your finger.';
+  }else advice=S.rc?'I cannot see the '+miss.join(' and ')+' corner'+(miss.length>1?'s':'')+'. Move the phone back, or keep hands and arms out of the way.':'I cannot find the screen. Point the phone at the whole screen.';
+  S.checks=checks;S.advice=advice;S.metrics=m;S.allGood=checks.every(k=>k[0]);
+}
+async function frameLoop(){
+  await flashMask();
+  while(S.mode==='frame'){
+    for(let i=0;i<4;i++){if(S.mode!=='frame')return;const c=await measureCorner(i);if(S.mode!=='frame')return;S.corners[i]=c.ok?[c.cx,c.cy]:null}
+    if(S.prev&&S.prev.every(Boolean)&&S.corners.every(Boolean))S.drift=Math.max(...S.corners.map((p,i)=>Math.hypot(p[0]-S.prev[i][0],p[1]-S.prev[i][1])));else S.drift=null;S.prev=S.corners.map(p=>p&&[...p]);S.cycle++;assess();const found=S.corners.filter(Boolean).length;S.fails=found<4?S.fails+1:0;
+    post('latest.json',JSON.stringify({t:Date.now(),cycle:S.cycle,round:S.round,corners:S.corners,rc:S.rc,bbox:S.bbox,maskFrac:S.maskFrac,lag:S.lag,drift:S.drift,metrics:S.metrics,advice:S.advice,checks:S.checks,video:[vid.videoWidth,vid.videoHeight],page:[innerWidth,innerHeight],cam:log.camLabel?log.camLabel.replace(/^.*(iPhone|MacBook)/,'$1'):null,delegate,errors:log.errors}));
+    if(S.cycle%2===1)post('latest.jpg',await snap());
+    if(S.fails>=2&&S.mode==='frame'){await flashMask();S.fails=0}
+  }
+}
+// ---------- finger test: touch and hold 9 points ----------
+async function holdRound(){
+  Hm=solveH(S.corners,[0,1,2,3].map(cornerPos));if(!Hm)return;S.mode='hold';S.active=-1;await sleep(300);
+  const T=[[.5,.5],[.1,.12],[.5,.12],[.9,.12],[.1,.5],[.9,.5],[.1,.88],[.5,.88],[.9,.88]],out=[];
+  for(let i=0;i<T.length;i++){S.hold={x:T[i][0]*innerWidth,y:T[i][1]*innerHeight};holdBuf=[];holdFrames=0;holdSeen=0;await sleep(1200);holdFrames=0;holdSeen=0;holdBuf=[];await sleep(2200);
+    const c=holdBuf,med=a=>{a=[...a].sort((x,y)=>x-y);return a.length?a[a.length>>1]:null},sd=a=>{if(a.length<2)return null;const mu=a.reduce((s,v)=>s+v,0)/a.length;return Math.sqrt(a.reduce((s,v)=>s+(v-mu)*(v-mu),0)/a.length)};
+    const mx=med(c.map(p=>p.x)),my=med(c.map(p=>p.y));
+    out.push({i,fx:T[i][0],fy:T[i][1],x:S.hold.x,y:S.hold.y,frames:holdFrames,seen:holdSeen,n:c.length,mx,my,dx:mx==null?null:mx-S.hold.x,dy:my==null?null:my-S.hold.y,err:mx==null?null:Math.hypot(mx-S.hold.x,my-S.hold.y),jit:c.length>1?Math.hypot(sd(c.map(p=>p.x)),sd(c.map(p=>p.y))):null,cam:[med(c.map(p=>p.cx)),med(c.map(p=>p.cy))]});
+    post('r'+S.round+'_hold_'+i+'.jpg',await snap(0.7));S.hold=null;await sleep(350)}
+  S.results=out;S.mode='results';
+  post('result_'+S.round+'.json',JSON.stringify({t:Date.now(),round:S.round,corners:S.corners,metrics:S.metrics,H:Hm,holds:out,video:[vid.videoWidth,vid.videoHeight],page:[innerWidth,innerHeight],lag:S.lag,delegate,errors:log.errors}));
+}
+// ---------- drawing ----------
+function render(){
+  requestAnimationFrame(render);if($('stage').style.display!=='block')return;const W=innerWidth,H=innerHeight,now=performance.now();
+  if(S.mode==='hold'&&vid.readyState>=2&&vid.currentTime!==lastVT){lastVT=vid.currentTime;let res=null;try{res=hl.detectForVideo(vid,now)}catch(e){if(log.errors.length<20)log.errors.push('det '+e)}
+    if(res&&S.hold){holdFrames++;let best=null,bd=1e9;for(const lm of(res.landmarks||[])){const cx=lm[8].x*vid.videoWidth,cy=lm[8].y*vid.videoHeight,p=applyH(Hm,cx,cy),d=Math.hypot(p[0]-S.hold.x,p[1]-S.hold.y);if(d<bd){bd=d;best={t:now,x:p[0],y:p[1],cx,cy}}}
+      if(best&&bd<450){holdSeen++;holdBuf.push(best)}}}
+  if(S.flash){g.fillStyle='#fff';g.fillRect(0,0,W,H);return}
+  g.fillStyle='#000';g.fillRect(0,0,W,H);
+  if(S.mode==='frame'){
+    for(let i=0;i<4;i++){const p=cornerPos(i);if(i===S.active){g.fillStyle='#fff';g.fillRect(p[0]-SQ/2,p[1]-SQ/2,SQ,SQ)}else{g.strokeStyle='#2a2f37';g.lineWidth=2;g.strokeRect(p[0]-SQ/2+1,p[1]-SQ/2+1,SQ-2,SQ-2)}}
+    const vw=vid.videoWidth||16,vh=vid.videoHeight||9,pw=Math.min(600,W*0.4),ph=pw*vh/vw,px=(W-pw)/2,py=H*0.13;
+    if(!S.busy){g.drawImage(vid,px,py,pw,ph);const c=S.corners,ok=c.every(Boolean);
+      if(ok){g.strokeStyle='#35d07f';g.lineWidth=3;g.beginPath();c.forEach((p,i)=>{const x=px+p[0]/vw*pw,y=py+p[1]/vh*ph;i?g.lineTo(x,y):g.moveTo(x,y)});g.closePath();g.stroke()}
+      c.forEach((p,i)=>{if(p){g.fillStyle='#35d07f';g.beginPath();g.arc(px+p[0]/vw*pw,py+p[1]/vh*ph,6,0,7);g.fill()}});
+      g.strokeStyle='#2a2f37';g.lineWidth=1;g.strokeRect(px,py,pw,ph)}
+    g.textAlign='center';g.fillStyle=S.allGood?'#35d07f':'#ffd34d';g.font='700 30px -apple-system';g.fillText(S.busy?'Looking for the screen…':(S.advice||'Checking…'),W/2,py+ph+54);
+    g.font='19px -apple-system';g.textAlign='left';S.checks.forEach((k,i)=>{g.fillStyle=k[0]?'#35d07f':'#ff5d5d';g.fillText((k[0]?'✓  ':'✗  ')+k[1],W/2-300,py+ph+98+i*28)});
+    g.textAlign='center';g.fillStyle='rgba(232,234,237,.5)';g.font='17px -apple-system';g.fillText('This is what the phone sees. Updates every 2 seconds. The corner squares blink on purpose.   SPACE = test finger anyway   ·   F = find screen again',W/2,H-22);
+  }else if(S.mode==='hold'){
+    if(S.hold){g.fillStyle='#35d07f';g.beginPath();g.arc(S.hold.x,S.hold.y,58,0,7);g.fill();g.fillStyle='#04130b';g.font='700 18px -apple-system';g.textAlign='center';g.fillText('HOLD',S.hold.x,S.hold.y+6)}
+    g.fillStyle='rgba(232,234,237,.6)';g.font='20px -apple-system';g.textAlign='center';g.fillText('Touch and hold each green circle with one fingertip until it moves',W/2,H*0.3);
+  }else if(S.mode==='results'&&S.results){
+    for(const o of S.results){const rate=o.frames?o.seen/o.frames:0,col=o.err!=null&&o.err<35&&rate>0.9?'#35d07f':o.err!=null&&o.err<75&&rate>0.6?'#ffd34d':'#ff5d5d';
+      g.strokeStyle=col;g.lineWidth=5;g.beginPath();g.arc(o.x,o.y,52,0,7);g.stroke();
+      if(o.mx!=null){g.fillStyle=col;g.beginPath();g.arc(o.mx,o.my,8,0,7);g.fill();g.strokeStyle=col;g.lineWidth=2;g.beginPath();g.moveTo(o.x,o.y);g.lineTo(o.mx,o.my);g.stroke()}
+      g.fillStyle='#e8eaed';g.font='600 17px -apple-system';g.textAlign='center';const ty=o.fy>0.8?o.y-66:o.y+78;g.fillText((o.err==null?'not seen':Math.round(o.err)+' px off')+' · seen '+Math.round(rate*100)+'%',Math.max(110,Math.min(W-110,o.x)),ty)}
+    const e=S.results.map(o=>o.err).filter(v=>v!=null).sort((a,b)=>a-b);
+    g.fillStyle='#e8eaed';g.font='700 28px -apple-system';g.textAlign='center';g.fillText('Round '+(S.round+1)+': '+(e.length?'typical miss '+Math.round(e[e.length>>1])+' px, worst '+Math.round(e[e.length-1])+' px':'finger never seen'),W/2,H*0.36);
+    g.font='19px -apple-system';g.fillStyle='rgba(232,234,237,.65)';g.fillText('The dot shows where the tracker thought your fingertip was. Saved for Claude.',W/2,H*0.36+34);g.fillText('SPACE = back to framing, to try another phone position',W/2,H*0.36+62);
+  }
+}
+$('calib').onclick=async()=>{
+  $('ui').style.display='none';$('stage').style.display='block';$('hud').style.display='none';$('center').style.display='none';mini.style.display='none';
+  try{await document.documentElement.requestFullscreen()}catch(e){try{document.documentElement.webkitRequestFullscreen()}catch(_){}}
+  await sleep(1200);fit();S.mode='frame';frameLoop();
+};
+addEventListener('keydown',e=>{
+  if($('stage').style.display!=='block')return;
+  if(e.code==='Space'){e.preventDefault();
+    if(S.mode==='frame'&&S.corners.every(Boolean)&&!S.busy){holdRound()}
+    else if(S.mode==='results'){S.round++;S.results=null;S.mode='frame';S.cycle=0;frameLoop()}}
+  if(e.code==='KeyF'&&S.mode==='frame'&&!S.busy){S.fails=9}
+});
+addEventListener('resize',()=>{if($('stage').style.display==='block')fit()});
+render();
+</script></body></html>

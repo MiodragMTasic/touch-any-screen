@@ -20,6 +20,7 @@ This repo currently holds the feasibility experiments. Each one is a single web 
 | 04 | `sound-only-zones` | Can sound alone tell where you tapped (no camera)? | No. About 30% for 12 zones (chance is 8%). The camera stays. |
 | 05 | `live-clicks` | Can taps drive the real macOS cursor? | Built, not yet measured. |
 | 06 | `finger-trace-calibration` | Can you calibrate by tracing the screen edge with two fingers? | Built, not yet measured. |
+| 07 | `setup-check` | Where does the phone need to be? | Live framing guide plus a nine-point finger test. With the phone propped and steady, the screen at about 44% of the picture width and about 29% free on each side: hand seen in 100% of frames at all nine points, 27 px typical miss, 10 px after removing the constant offset. A hand-held phone, or a hand cut off by the picture edge, breaks tracking. |
 
 Numbers come from single sessions with one person, so treat them as indications, not benchmarks.
 
