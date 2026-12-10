@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Tap zones (no camera)</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0d10;color:#e8eaed;font-family:-apple-system,system-ui,sans-serif;overflow:hidden}
+  #ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:40px}
+  h1{font-size:44px;margin:0 0 10px} li,p{font-size:21px;line-height:1.5;opacity:.9} ol{text-align:left;max-width:800px}
+  button{margin-top:20px;font:600 24px -apple-system,system-ui;padding:16px 36px;border-radius:14px;border:0;background:#35d07f;color:#04130b;cursor:pointer}
+  #cv{position:fixed;inset:0;width:100%;height:100%;display:none}
+  #hud{position:fixed;top:14px;left:0;right:0;text-align:center;font-size:20px;opacity:.8;pointer-events:none}
+  .bad{color:#ff5d5d}
+</style></head><body>
+<div id="ui">
+  <h1>Tap zones, no camera</h1>
+  <ol>
+    <li>No phone needed. <b>Disconnect AirPods.</b> Set volume to about <b>75%</b> (the page plays a tone too high to hear).</li>
+    <li>Click Start and allow the microphone. The page goes fullscreen.</li>
+    <li>A green circle appears. <b>Tap it once, firmly, with one finger.</b> The next one appears when your tap is heard.</li>
+    <li>If nothing happens, tap again a little harder. 72 taps, about two minutes.</li>
+    <li>Use the same hand and the same kind of tap throughout.</li>
+  </ol>
+  <button id="go">Start</button>
+  <p id="err" class="bad"></p>
+</div>
+<canvas id="cv"></canvas><div id="hud"></div>
+<script>
+const $=id=>document.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const COLS=4,ROWS=3,REPS=6,F_L=18500,F_R=19500,TH=12;
+const log={ua:navigator.userAgent,cols:COLS,rows:ROWS,toneL:F_L,toneR:F_R,TH,trials:[],marks:[],onsets:[],errors:[]};
+async function post(name,body){const r=await fetch('/upload?name='+name,{method:'POST',body});if(!r.ok)throw new Error('upload '+name)}
+let ctx,pcm=[],pcmN=0,cap=false,waiter=null,lastOn=0,target=null,flash=0;const hist=[];
+const cv=$('cv'),g=cv.getContext('2d');
+function draw(){requestAnimationFrame(draw);if(cv.style.display!=='block')return;
+  const W=innerWidth,H=innerHeight;g.fillStyle='#0b0d10';g.fillRect(0,0,W,H);g.strokeStyle='#1d2229';g.lineWidth=2;
+  for(let i=1;i<COLS;i++){g.beginPath();g.moveTo(i*W/COLS,0);g.lineTo(i*W/COLS,H);g.stroke()}
+  for(let i=1;i<ROWS;i++){g.beginPath();g.moveTo(0,i*H/ROWS);g.lineTo(W,i*H/ROWS);g.stroke()}
+  if(target){const x=(target.c+.5)*W/COLS,y=(target.r+.5)*H/ROWS,now=performance.now();
+    g.fillStyle=now-flash<250?'#ffffff':'#35d07f';g.beginPath();g.arc(x,y,70,0,7);g.fill();
+    g.fillStyle='#04130b';g.font='800 26px -apple-system';g.textAlign='center';g.fillText('TAP',x,y+9)}}
+$('go').onclick=async()=>{
+  $('go').disabled=true;let stream;
+  try{const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput'),mb=devs.find(d=>/macbook|built-in/i.test(d.label));
+    stream=await navigator.mediaDevices.getUserMedia({audio:Object.assign({echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1},mb?{deviceId:{exact:mb.deviceId}}:{})})}
+  catch(e){$('err').textContent='Microphone failed: '+e;$('go').disabled=false;return}
+  log.micLabel=stream.getAudioTracks()[0].label;log.audioSettings=stream.getAudioTracks()[0].getSettings();
+  if(!/macbook|built-in/i.test(log.micLabel)){$('err').textContent='Wrong microphone in use: '+log.micLabel+'. Disconnect headphones and reload.';stream.getTracks().forEach(t=>t.stop());$('go').disabled=false;return}
+  ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});await ctx.resume();log.rate=ctx.sampleRate;
+  try{await document.documentElement.requestFullscreen()}catch(e){try{document.documentElement.webkitRequestFullscreen()}catch(_){}}
+  await sleep(1200);cv.width=innerWidth*devicePixelRatio;cv.height=innerHeight*devicePixelRatio;g.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+  log.screen={w:innerWidth,h:innerHeight,sw:screen.width,sh:screen.height,fullscreen:!!(document.fullscreenElement||document.webkitFullscreenElement)};
+  $('ui').style.display='none';cv.style.display='block';draw();
+  // tones
+  const tg=ctx.createGain();tg.gain.value=0;tg.connect(ctx.destination);const m=ctx.createChannelMerger(2);m.connect(tg);
+  [F_L,F_R].forEach((f,i)=>{const o=ctx.createOscillator();o.frequency.value=f;o.connect(m,0,i);o.start()});tg.gain.linearRampToValueAtTime(0.9,ctx.currentTime+0.5);
+  // raw capture + sample/time marks
+  const src=ctx.createMediaStreamSource(stream),raw=ctx.createScriptProcessor(1024,1,1),mute=ctx.createGain();mute.gain.value=0;mute.connect(ctx.destination);
+  raw.onaudioprocess=e=>{if(!cap)return;pcm.push(new Float32Array(e.inputBuffer.getChannelData(0)));pcmN+=1024;if((pcm.length&7)===0)log.marks.push([pcmN,performance.now()])};
+  src.connect(raw);raw.connect(mute);
+  // live thump detector, only to advance the targets
+  const hp=ctx.createBiquadFilter(),lp=ctx.createBiquadFilter(),lp2=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=60;lp.type='lowpass';lp.frequency.value=400;lp2.type='lowpass';lp2.frequency.value=400;
+  const det=ctx.createScriptProcessor(256,1,1);
+  det.onaudioprocess=e=>{const x=e.inputBuffer.getChannelData(0);let s=0;for(let i=0;i<x.length;i++)s+=x[i]*x[i];s/=x.length;const now=performance.now();
+    if(hist.length>=20){const a=[...hist].sort((p,q)=>p-q),db=10*Math.log10((s+1e-14)/(a[a.length>>1]+1e-14));
+      if(db>TH&&now-lastOn>350){lastOn=now;log.onsets.push({t:now,db,n:pcmN,trial:log.trials.length});if(waiter){const w=waiter;waiter=null;w({t:now,db})}}}
+    hist.push(s);if(hist.length>60)hist.shift()};
+  src.connect(hp);hp.connect(lp);lp.connect(lp2);lp2.connect(det);det.connect(mute);
+  cap=true;log.marks.push([0,performance.now()]);
+  $('hud').textContent='Get ready…';await sleep(2500);
+  const order=[];for(let k=0;k<REPS;k++){const b=[];for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++)b.push([c,r]);
+    for(let i=b.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[b[i],b[j]]=[b[j],b[i]]}
+    if(order.length&&b[0][0]===order[order.length-1][0]&&b[0][1]===order[order.length-1][1])b.push(b.shift());order.push(...b)}
+  for(let k=0;k<order.length;k++){
+    target={c:order[k][0],r:order[k][1]};const shown=performance.now();$('hud').textContent=(k+1)+' / '+order.length;
+    await sleep(350);hist.length&&0;const on=await new Promise(r=>{waiter=r});
+    flash=performance.now();log.trials.push({k,c:target.c,r:target.r,shown,t:on.t,db:on.db});await sleep(300);target=null;await sleep(450);
+  }
+  cap=false;tg.gain.value=0;$('hud').textContent='Saving…';
+  try{const all=new Float32Array(pcmN);let o=0;for(const c of pcm){all.set(c,o);o+=c.length}
+    await post('run.f32',all.buffer);await post('run.json',JSON.stringify(log));$('hud').innerHTML='<span style="font-size:40px">Done. Saved.</span><br>Press Esc and go back to Claude.'}
+  catch(e){$('hud').innerHTML='<span class="bad">Upload failed: '+e+'</span>'}
+  stream.getTracks().forEach(t=>t.stop());
+};
+</script></body></html>

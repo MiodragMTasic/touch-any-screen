@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Finger tracking test</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#e8eaed;font-family:-apple-system,system-ui,sans-serif;overflow:hidden}
+  #ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;background:#0b0d10}
+  h1{font-size:44px;margin:0 0 10px}
+  p,li{font-size:20px;line-height:1.5;opacity:.9}
+  ol{text-align:left;max-width:820px;margin:8px auto}
+  button{margin:14px 8px 0;font:600 22px -apple-system,system-ui;padding:14px 30px;border-radius:14px;border:0;background:#35d07f;color:#04130b;cursor:pointer}
+  button.alt{background:#2a2f37;color:#e8eaed}
+  button:disabled{opacity:.4}
+  select{font-size:18px;padding:8px;border-radius:8px;margin-top:8px}
+  #pv{width:560px;max-width:60vw;border-radius:12px;background:#111;margin-top:12px}
+  #stage{position:fixed;inset:0;display:none;background:#000}
+  #cv{position:absolute;inset:0;width:100%;height:100%}
+  #hud{position:fixed;top:14px;left:50%;transform:translateX(-50%);font-size:18px;opacity:.75;white-space:nowrap}
+  #mini{position:fixed;left:50%;bottom:16px;width:260px;margin-left:-130px;border-radius:10px;opacity:.9;display:none}
+  #center{position:fixed;left:0;right:0;top:38%;text-align:center;font-size:30px;pointer-events:none}
+  .bad{color:#ff5d5d}.ok{color:#35d07f}
+  table{margin:10px auto;font-size:18px;border-spacing:14px 2px;text-align:left}
+</style></head><body>
+<div id="ui">
+  <h1>Finger tracking test</h1>
+  <div id="intro">
+    <ol>
+      <li>Put the iPhone on a stand <b>beside or slightly behind your shoulder</b>, landscape, back camera facing the laptop screen. Lock the phone.</li>
+      <li>It must see the <b>whole laptop screen</b> and your hand when you touch it. A 30 to 45 degree angle from the side is fine.</li>
+      <li>Once it is placed, <b>do not move the phone or the lid</b> until the test is over.</li>
+    </ol>
+    <button id="perm">Turn on camera</button>
+  </div>
+  <div id="pick" style="display:none">
+    <div><select id="cams"></select></div>
+    <video id="pv" muted playsinline></video>
+    <p id="pvnote">Pick the iPhone camera. You should see your whole laptop screen in this picture.</p>
+    <button id="calib" disabled>Screen is fully visible. Calibrate</button>
+    <p id="load" style="font-size:16px;opacity:.6">Loading hand tracker…</p>
+  </div>
+</div>
+<div id="stage"><canvas id="cv"></canvas><div id="hud"></div><div id="center"></div><canvas id="mini"></canvas></div>
+<video id="vid" muted playsinline style="display:none"></video>
+<script type="module">
+import {HandLandmarker,FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const log={ua:navigator.userAgent,events:[],calib:null,targets:[],errors:[]};
+const note=(type,x)=>log.events.push(Object.assign({t:performance.now(),type},x||{}));
+async function post(name,body){try{const r=await fetch('/upload?name='+name,{method:'POST',body});return r.ok}catch(e){log.errors.push(String(e));return false}}
+addEventListener('error',e=>log.errors.push(String(e.message)));
+addEventListener('unhandledrejection',e=>log.errors.push('rej '+String(e.reason)));
+
+let stream,hl=null,delegate='?',Hm=null;
+const vid=$('vid'),pv=$('pv'),cv=$('cv'),g=cv.getContext('2d'),mini=$('mini'),mg=mini.getContext('2d');
+
+// ---------- hand tracker ----------
+(async()=>{
+  try{
+    const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const model="https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+    const mk=d=>HandLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:model,delegate:d},runningMode:'VIDEO',numHands:1,
+      minHandDetectionConfidence:0.4,minHandPresenceConfidence:0.4,minTrackingConfidence:0.4});
+    try{hl=await mk('GPU');delegate='GPU'}catch(e){log.errors.push('gpu '+e);hl=await mk('CPU');delegate='CPU'}
+    log.delegate=delegate;$('load').textContent='Hand tracker ready ('+delegate+').';ready();
+  }catch(e){log.errors.push('hl '+e);$('load').innerHTML='<span class="bad">Hand tracker failed to load: '+e+'</span>'}
+})();
+function ready(){$('calib').disabled=!(hl&&stream)}
+
+// ---------- camera ----------
+async function openCam(id){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:Object.assign({width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}},id?{deviceId:{exact:id}}:{})});
+  vid.srcObject=stream;pv.srcObject=stream;await vid.play();await pv.play();
+  const tr=stream.getVideoTracks()[0];log.camLabel=tr.label;log.camSettings=tr.getSettings();ready();
+}
+$('perm').onclick=async()=>{
+  try{await openCam()}catch(e){$('intro').insertAdjacentHTML('beforeend','<p class="bad">Camera failed: '+e+'</p>');return}
+  const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+  log.cams=devs.map(d=>d.label);
+  const sel=$('cams');sel.innerHTML=devs.map(d=>'<option value="'+d.deviceId+'">'+d.label+'</option>').join('');
+  const ip=devs.find(d=>/iphone/i.test(d.label)&&!/desk view/i.test(d.label));
+  if(ip){sel.value=ip.deviceId;try{await openCam(ip.deviceId)}catch(e){log.errors.push('ip '+e)}}
+  else $('pvnote').innerHTML='<span class="bad">No iPhone camera found.</span> Lock the phone, hold it landscape near the Mac, then pick it in the list.';
+  sel.onchange=()=>openCam(sel.value).catch(e=>log.errors.push('sel '+e));
+  $('intro').style.display='none';$('pick').style.display='block';
+};
+
+// ---------- homography (least squares, h33=1) ----------
+function solveH(src,dst){ // src: camera px, dst: screen px
+  const n=8,A=Array.from({length:n},()=>new Float64Array(n+1));
+  const s=1/1000;
+  for(let k=0;k<src.length;k++){const x=src[k][0]*s,y=src[k][1]*s,u=dst[k][0]*s,v=dst[k][1]*s;
+    const r1=[x,y,1,0,0,0,-u*x,-u*y],r2=[0,0,0,x,y,1,-v*x,-v*y];
+    for(const[r,b]of[[r1,u],[r2,v]])for(let i=0;i<n;i++){for(let j=0;j<n;j++)A[i][j]+=r[i]*r[j];A[i][n]+=r[i]*b}}
+  for(let i=0;i<n;i++){let p=i;for(let r=i+1;r<n;r++)if(Math.abs(A[r][i])>Math.abs(A[p][i]))p=r;[A[i],A[p]]=[A[p],A[i]];
+    if(Math.abs(A[i][i])<1e-12)return null;
+    for(let r=0;r<n;r++)if(r!==i){const f=A[r][i]/A[i][i];for(let c=i;c<=n;c++)A[r][c]-=f*A[i][c]}}
+  const h=A.map((r,i)=>r[n]/r[i]);
+  return[h[0],h[1],h[2]/s,h[3],h[4],h[5]/s,h[6]*s,h[7]*s,1];
+}
+window.__t={solveH,applyH:(h,x,y)=>applyH(h,x,y)};
+const applyH=(h,x,y)=>{const w=h[6]*x+h[7]*y+1;return[(h[0]*x+h[1]*y+h[2])/w,(h[3]*x+h[4]*y+h[5])/w]};
+
+// ---------- calibration: find the screen, then flash dots and find each inside it ----------
+const gc=document.createElement('canvas'),gg=gc.getContext('2d',{willReadFrequently:true});
+function grab(){const w=vid.videoWidth,h=vid.videoHeight;gc.width=w;gc.height=h;gg.drawImage(vid,0,0,w,h);
+  const d=gg.getImageData(0,0,w,h).data,o=new Float32Array(w*h);for(let i=0,j=0;i<o.length;i++,j+=4)o[i]=(d[j]+2*d[j+1]+d[j+2])/4;return{o,w,h}}
+function fit(){cv.width=innerWidth*devicePixelRatio;cv.height=innerHeight*devicePixelRatio;g.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0)}
+function black(){g.fillStyle='#000';g.fillRect(0,0,innerWidth,innerHeight)}
+const Q=4; // mask grid = video / Q
+async function calibrate(){
+  fit();black();$('hud').textContent='';$('center').innerHTML='<span style="opacity:.5;font-size:22px">Calibrating. Keep hands away from the screen.</span>';
+  await sleep(600);$('center').textContent='';await sleep(900);
+  // 1) full white flash: measure camera lag and find which camera pixels are the screen
+  const ref=grab(),w=ref.w,h=ref.h;g.fillStyle='#fff';g.fillRect(0,0,innerWidth,innerHeight);const tw=performance.now();let lag=null;
+  for(let k=0;k<50;k++){await sleep(40);const f=grab();let s=0,c=0;for(let i=0;i<f.o.length;i+=97){s+=f.o[i]-ref.o[i];c++}if(s/c>8){lag=performance.now()-tw;break}}
+  if(lag==null)lag=600;await sleep(600);const wh=grab();
+  const d0=new Float32Array(w*h);for(let i=0;i<d0.length;i++)d0[i]=wh.o[i]-ref.o[i];
+  const srt=Float32Array.from(d0).sort(),p99=srt[Math.floor(srt.length*0.99)],th0=0.4*p99;
+  const gw=Math.floor(w/Q),gh=Math.floor(h/Q),on=new Uint8Array(gw*gh);
+  for(let y=0;y<gh;y++)for(let x=0;x<gw;x++)if(d0[(y*Q+1)*w+x*Q+1]>th0)on[y*gw+x]=1;
+  // largest connected component
+  const lab=new Int32Array(gw*gh);let best=0,bestN=0,cur=0;const st=new Int32Array(gw*gh);
+  for(let i=0;i<on.length;i++)if(on[i]&&!lab[i]){cur++;let n=0,sp=0;st[sp++]=i;lab[i]=cur;
+    while(sp){const p=st[--sp];n++;const x=p%gw,y=(p/gw)|0;
+      if(x>0&&on[p-1]&&!lab[p-1]){lab[p-1]=cur;st[sp++]=p-1}if(x<gw-1&&on[p+1]&&!lab[p+1]){lab[p+1]=cur;st[sp++]=p+1}
+      if(y>0&&on[p-gw]&&!lab[p-gw]){lab[p-gw]=cur;st[sp++]=p-gw}if(y<gh-1&&on[p+gw]&&!lab[p+gw]){lab[p+gw]=cur;st[sp++]=p+gw}}
+    if(n>bestN){bestN=n;best=cur}}
+  let bx0=gw,bx1=0,by0=gh,by1=0;const mask=new Uint8Array(gw*gh);
+  for(let i=0;i<lab.length;i++)if(lab[i]===best&&best){mask[i]=1;const x=i%gw,y=(i/gw)|0;if(x<bx0)bx0=x;if(x>bx1)bx1=x;if(y<by0)by0=y;if(y>by1)by1=y}
+  const maskInfo={lag,p99,frac:bestN/(gw*gh),bbox:[bx0*Q,by0*Q,bx1*Q,by1*Q]};
+  black();await sleep(900);
+  // 2) dots, each compared with a fresh black frame, searched only inside the screen mask
+  const xs=[.08,.36,.64,.92],ys=[.10,.5,.90],pts=[],wait=Math.min(1200,lag*1.5+250);
+  if(maskInfo.frac>0.02)for(const fy of ys)for(const fx of xs){
+    const sx=fx*innerWidth,sy=fy*innerHeight;black();await sleep(wait);const r=grab();
+    g.fillStyle='#fff';g.beginPath();g.arc(sx,sy,30,0,7);g.fill();await sleep(wait);const f=grab();
+    // peak of QxQ block means inside mask
+    let pm=0,pc=-1;for(let y=1;y<gh-1;y++)for(let x=1;x<gw-1;x++){const c=y*gw+x;if(!mask[c])continue;let s=0;
+      for(let yy=0;yy<Q;yy++)for(let xx=0;xx<Q;xx++){const i=(y*Q+yy)*w+x*Q+xx;s+=f.o[i]-r.o[i]}s/=Q*Q;if(s>pm){pm=s;pc=c}}
+    let sw=0,cx=0,cy=0,cnt=0;
+    if(pc>=0){const px=(pc%gw)*Q,py=((pc/gw)|0)*Q,R=28;
+      for(let y=Math.max(0,py-R);y<Math.min(h,py+R);y++)for(let x=Math.max(0,px-R);x<Math.min(w,px+R);x++){const v=f.o[y*w+x]-r.o[y*w+x];if(v>0.4*pm){sw+=v;cx+=v*x;cy+=v*y;cnt++}}}
+    pts.push({sx,sy,cx:sw?cx/sw:null,cy:sw?cy/sw:null,mx:pm,cnt,ok:pm>25&&cnt>=4});
+  }
+  black();
+  // 3) fit, drop outliers, refit
+  let use=pts.filter(p=>p.ok),h9=null,rms=null,worst=null;
+  const res=(hh,p)=>{const[u,v]=applyH(hh,p.cx,p.cy);return Math.hypot(u-p.sx,v-p.sy)};
+  if(use.length>=6){h9=solveH(use.map(p=>[p.cx,p.cy]),use.map(p=>[p.sx,p.sy]));
+    if(h9){const rs=use.map(p=>res(h9,p)),med=[...rs].sort((a,b)=>a-b)[rs.length>>1],keep=use.filter((p,i)=>rs[i]<=Math.max(12,3*med));
+      if(keep.length>=6&&keep.length<use.length){use=keep;h9=solveH(use.map(p=>[p.cx,p.cy]),use.map(p=>[p.sx,p.sy]))}}
+    if(h9){const rs=use.map(p=>res(h9,p));rms=Math.sqrt(rs.reduce((s,e)=>s+e*e,0)/rs.length);worst=Math.max(...rs)}}
+  const snap=await new Promise(r=>{gg.drawImage(vid,0,0);gc.toBlob(r,'image/jpeg',0.8)});post('calib_view.jpg',snap);
+  log.calib={found:use.length,of:12,rms,worst,pts,h:h9,mask:maskInfo,wait,video:[w,h],page:[innerWidth,innerHeight],screen:[screen.width,screen.height],dpr:devicePixelRatio};
+  note('calib',{found:use.length,rms});post('calib.json',JSON.stringify(log.calib));
+  return{h:h9,rms,found:use.length};
+}
+
+// ---------- tracking ----------
+let mode='free',sm=null,fps=0,seen=0,frames=0,lastT=0,curTarget=null,collect=[],tipCam=null,lastVT=-1;
+const CONN=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function loop(){
+  requestAnimationFrame(loop);
+  if(!Hm||vid.currentTime===lastVT)return;lastVT=vid.currentTime;
+  const now=performance.now();let res;try{res=hl.detectForVideo(vid,now)}catch(e){if(log.errors.length<20)log.errors.push('det '+e);return}
+  frames++;if(lastT)fps=fps*0.9+0.1*1000/(now-lastT);lastT=now;
+  const lm=res.landmarks&&res.landmarks[0];let p=null;
+  if(lm){seen++;const tx=lm[8].x*vid.videoWidth,ty=lm[8].y*vid.videoHeight;tipCam=[tx,ty];p=applyH(Hm,tx,ty);
+    sm=sm?[sm[0]+0.5*(p[0]-sm[0]),sm[1]+0.5*(p[1]-sm[1])]:p;
+    if(curTarget)collect.push({t:now,x:p[0],y:p[1]})}
+  else{sm=null;tipCam=null}
+  // draw
+  black();
+  if(mode==='free'){g.strokeStyle='#1d2229';g.lineWidth=1;for(let i=1;i<8;i++){g.beginPath();g.moveTo(i*innerWidth/8,0);g.lineTo(i*innerWidth/8,innerHeight);g.stroke()}
+    for(let i=1;i<5;i++){g.beginPath();g.moveTo(0,i*innerHeight/5);g.lineTo(innerWidth,i*innerHeight/5);g.stroke()}
+    if(sm){g.strokeStyle='#35d07f';g.lineWidth=5;g.beginPath();g.arc(sm[0],sm[1],34,0,7);g.stroke();g.fillStyle='#35d07f';g.beginPath();g.arc(sm[0],sm[1],5,0,7);g.fill()}}
+  if(curTarget){g.fillStyle='#35d07f';g.beginPath();g.arc(curTarget.x,curTarget.y,60,0,7);g.fill();g.fillStyle='#04130b';g.font='700 18px -apple-system';g.textAlign='center';g.fillText('HOLD',curTarget.x,curTarget.y+6)}
+  $('hud').innerHTML=(mode==='free'?'Touch the screen and move your finger. The green ring should sit under your fingertip. &nbsp; <b>SPACE</b> = start accuracy test &nbsp; <b>R</b> = recalibrate':'Accuracy test')+
+    ' &nbsp;·&nbsp; '+fps.toFixed(0)+' fps · hand '+(lm?'<span class="ok">seen</span>':'<span class="bad">not seen</span>')+' · '+delegate;
+  // mini preview with landmarks
+  const mw=260,mh=Math.round(260*vid.videoHeight/vid.videoWidth);if(mini.width!==mw){mini.width=mw;mini.height=mh}
+  mg.drawImage(vid,0,0,mw,mh);if(lm){mg.strokeStyle='#35d07f';mg.lineWidth=1.5;for(const[a,b]of CONN){mg.beginPath();mg.moveTo(lm[a].x*mw,lm[a].y*mh);mg.lineTo(lm[b].x*mw,lm[b].y*mh);mg.stroke()}
+    mg.fillStyle='#ff5d5d';mg.beginPath();mg.arc(lm[8].x*mw,lm[8].y*mh,4,0,7);mg.fill()}
+}
+async function accuracy(){
+  mode='test';const T=[[.5,.5],[.15,.2],[.85,.2],[.15,.8],[.85,.8],[.5,.15],[.5,.85],[.3,.5],[.7,.5]];
+  const f0=frames,s0=seen;
+  for(let i=0;i<T.length;i++){
+    const t={x:T[i][0]*innerWidth,y:T[i][1]*innerHeight};collect=[];curTarget=t;$('center').textContent='';
+    await sleep(3500);
+    const tEnd=performance.now(),c=collect.filter(p=>p.t>tEnd-1500);
+    const med=a=>{a=[...a].sort((x,y)=>x-y);return a.length?a[a.length>>1]:null};
+    const mx=med(c.map(p=>p.x)),my=med(c.map(p=>p.y));
+    const sd=a=>{if(a.length<2)return null;const m=a.reduce((s,v)=>s+v,0)/a.length;return Math.sqrt(a.reduce((s,v)=>s+(v-m)*(v-m),0)/a.length)};
+    log.targets.push({i,x:t.x,y:t.y,n:c.length,mx,my,err:mx==null?null:Math.hypot(mx-t.x,my-t.y),dx:mx==null?null:mx-t.x,dy:my==null?null:my-t.y,jx:sd(c.map(p=>p.x)),jy:sd(c.map(p=>p.y)),tipCam});
+    if(i===0||i===3||i===2){const b=await new Promise(r=>{gg.drawImage(vid,0,0);gc.toBlob(r,'image/jpeg',0.8)});post('hold_'+i+'.jpg',b)}
+    curTarget=null;await sleep(500);
+  }
+  log.test={frames:frames-f0,seen:seen-s0,fps};mode='done';
+  const errs=log.targets.map(t=>t.err).filter(e=>e!=null).sort((a,b)=>a-b);
+  $('center').innerHTML='Saving…';
+  const ok=await post('result.json',JSON.stringify(log));
+  $('center').innerHTML=(ok?'Done. Saved.':'<span class="bad">Upload failed</span>')+'<br><span style="font-size:20px;opacity:.8">Median error '+(errs.length?errs[errs.length>>1].toFixed(0)+' px over '+errs.length+' of 9 targets':'n/a: hand never seen')+'. Press Esc and go back to Claude.</span>';
+  mode='free';
+}
+$('calib').onclick=async()=>{
+  $('ui').style.display='none';$('stage').style.display='block';
+  try{await document.documentElement.requestFullscreen()}catch(e){try{document.documentElement.webkitRequestFullscreen()}catch(_){}}
+  await sleep(1200);runCalib();
+};
+async function runCalib(){
+  Hm=null;mini.style.display='none';const r=await calibrate();
+  if(!r.h||r.rms>30){fit();black();$('hud').textContent='';
+    $('center').innerHTML='<span class="bad">Calibration failed</span><br><span style="font-size:20px">Found '+r.found+' of 12 dots'+(r.rms!=null?', error '+r.rms.toFixed(0)+' px':'')+'. The phone must see the whole screen. Fix the view, then press <b>R</b>.</span>';
+    post('result_calibfail.json',JSON.stringify(log));return}
+  Hm=r.h;mini.style.display='block';$('center').innerHTML='<span class="ok">Calibrated</span> <span style="font-size:20px;opacity:.8">('+r.found+'/12 dots, fit error '+r.rms.toFixed(1)+' px)</span>';
+  setTimeout(()=>{if(mode==='free')$('center').textContent=''},2500);
+}
+addEventListener('keydown',e=>{
+  if($('stage').style.display!=='block')return;
+  if(e.code==='Space'&&Hm&&mode==='free'){e.preventDefault();accuracy()}
+  if(e.code==='KeyR'&&mode==='free'){runCalib()}
+});
+addEventListener('resize',()=>{if($('stage').style.display==='block')fit()});
+loop();
+</script></body></html>

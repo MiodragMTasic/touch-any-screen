@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Tap test v2</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0d10;color:#e8eaed;font-family:-apple-system,system-ui,sans-serif;overflow:hidden;cursor:default}
+  #msg{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:40px}
+  #big{font-size:72px;font-weight:700;letter-spacing:-1px}
+  #sub{font-size:24px;opacity:.8;margin-top:14px;max-width:900px;line-height:1.4}
+  button{margin-top:28px;font:600 24px -apple-system,system-ui;padding:16px 36px;border-radius:14px;border:0;background:#35d07f;color:#04130b;cursor:pointer}
+  #dot{position:fixed;width:150px;height:150px;margin:-75px 0 0 -75px;border-radius:50%;background:#35d07f;display:none;
+       box-shadow:0 0 0 16px rgba(53,208,127,.25);align-items:center;justify-content:center;color:#04130b;font-weight:800;font-size:28px}
+  #bar{position:fixed;left:0;bottom:0;height:8px;background:#35d07f;width:0}
+  #step{position:fixed;top:18px;right:50%;transform:translateX(50%);font-size:18px;opacity:.6}
+  #rec{position:fixed;top:18px;left:50%;margin-left:-160px;font-size:18px;color:#ff5d5d;display:none}
+  video{position:fixed;left:50%;bottom:24px;width:220px;margin-left:-110px;border-radius:10px;opacity:.85;transform:scaleX(-1);display:none}
+  ol{text-align:left;font-size:21px;line-height:1.55;opacity:.9;max-width:820px;margin:0 auto}
+  .c{position:fixed;width:90px;height:90px;border:8px solid #ffd34d;display:none}
+  #c1{left:0;top:0;border-right:0;border-bottom:0}#c2{right:0;top:0;border-left:0;border-bottom:0}
+  #c3{left:0;bottom:0;border-right:0;border-top:0}#c4{right:0;bottom:0;border-left:0;border-top:0}
+  .ok{color:#35d07f}.bad{color:#ff5d5d}
+  table{margin:18px auto 0;font-size:20px;text-align:left;border-spacing:14px 4px}
+</style></head><body>
+<div id="msg">
+  <div id="big">Tap test</div>
+  <div id="sub">
+    <ol>
+      <li><b>Disconnect AirPods / headphones.</b> The laptop's own mic and speakers must be in use.</li>
+      <li>Set volume to about half. The page plays a tone too high to hear.</li>
+      <li>Lid at your normal angle. Sit where you normally sit.</li>
+      <li>Click Start and allow camera and microphone. The page makes itself fullscreen, you do not need to resize anything.</li>
+    </ol>
+  </div>
+  <button id="go">Start</button>
+</div>
+<div class="c" id="c1"></div><div class="c" id="c2"></div><div class="c" id="c3"></div><div class="c" id="c4"></div>
+<div id="dot">TAP</div><div id="step"></div><div id="rec">● REC</div><div id="bar"></div><video id="v" muted playsinline></video>
+<script>
+const S=[
+ [2.5,'tap',12,18],[2.5,'tap',88,18],[2.5,'tap',50,50],[2.5,'tap',12,82],[2.5,'tap',88,82],
+ [2.5,'tap',50,15],[2.5,'tap',30,60],[2.5,'tap',70,40],
+ [5,'msg','HOVER','Jab your finger toward the screen a few times and stop just short. Do NOT touch it.'],
+ [5,'msg','TYPE','Type on the keyboard. Any keys.'],
+ [5,'msg','TALK','Say a sentence out loud.'],
+ [4,'msg','HANDS OFF','Sit still. Do nothing.'],
+ [2.5,'tap',50,50],[2.5,'tap',20,50],[2.5,'tap',80,50],[2.5,'tap',50,85],
+ [2.5,'tap',12,50],[2.5,'tap',88,50],
+ [6,'msg','SOFT TAPS','Tap anywhere on the screen 4 times, as gently as you would on a phone.'],
+];
+const LEAD=5,total=S.reduce((a,s)=>a+s[0],0),F_L=18500,F_R=19500;
+const $=id=>document.getElementById(id);
+const big=$('big'),sub=$('sub'),dot=$('dot'),bar=$('bar'),step=$('step'),go=$('go'),v=$('v');
+let T0=0,cur=-1,log={events:[],ua:navigator.userAgent,toneL:F_L,toneR:F_R},stream,ctx,pcm=[],pcmN=0,capturing=false;
+function ev(type,extra){log.events.push(Object.assign({t:performance.now(),type},extra||{}))}
+async function post(name,body){const r=await fetch('/upload?name='+name,{method:'POST',body});if(!r.ok)throw new Error('upload '+name+' '+r.status)}
+const isFS=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
+
+go.onclick=async()=>{
+  go.style.display='none';
+  try{stream=await navigator.mediaDevices.getUserMedia({
+      audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1},
+      video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30}}})}
+  catch(e){log.videoError=String(e);
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+    catch(e2){big.textContent='No mic access';sub.textContent=String(e2);return}}
+  ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+  await ctx.resume();
+  try{await document.documentElement.requestFullscreen()}catch(e){try{document.documentElement.webkitRequestFullscreen()}catch(_){log.fsError=String(e)}}
+  await new Promise(r=>setTimeout(r,1500));
+  const at=stream.getAudioTracks()[0],vt=stream.getVideoTracks()[0];
+  log.audioLabel=at.label;log.audioSettings=at.getSettings();log.ctxRate=ctx.sampleRate;
+  if(vt){log.videoLabel=vt.label;log.videoSettings=vt.getSettings();v.srcObject=stream;v.style.display='block';v.play()}
+  showSetup();
+};
+
+function showSetup(){
+  document.querySelectorAll('.c').forEach(c=>c.style.display='block');
+  const fs=isFS(), builtin=/macbook|built-in/i.test(log.audioLabel||'');
+  log.screen={w:innerWidth,h:innerHeight,sw:screen.width,sh:screen.height,dpr:devicePixelRatio,fullscreen:fs};
+  big.textContent='Setup check';
+  sub.innerHTML='<table>'+
+   '<tr><td>Fullscreen</td><td class="'+(fs?'ok':'bad')+'">'+(fs?'yes':'NO')+' · '+innerWidth+'×'+innerHeight+' of '+screen.width+'×'+screen.height+'</td></tr>'+
+   '<tr><td>Microphone</td><td class="'+(builtin?'ok':'bad')+'">'+(log.audioLabel||'?')+' · '+ctx.sampleRate+' Hz</td></tr>'+
+   '<tr><td>Camera</td><td class="'+(log.videoLabel?'ok':'bad')+'">'+(log.videoLabel||'none')+'</td></tr></table>'+
+   '<p>You should see a <b style="color:#ffd34d">yellow bracket in all four corners</b> of the physical display, touching the edges.<br>'+
+   'If all rows are green and the brackets are at the edges, press <b>SPACE</b> to begin.<br>If anything is red, press Esc and tell Claude what it says.</p>';
+  addEventListener('keydown',function k(e){if(e.code==='Space'){e.preventDefault();removeEventListener('keydown',k);begin()}});
+}
+
+function begin(){
+  document.querySelectorAll('.c').forEach(c=>c.style.display='none');
+  log.screen=Object.assign(log.screen,{w:innerWidth,h:innerHeight,fullscreen:isFS()});
+  // inaudible tones: left speaker F_L, right speaker F_R
+  const g=ctx.createGain();g.gain.value=0;g.connect(ctx.destination);
+  const m=ctx.createChannelMerger(2);m.connect(g);
+  [F_L,F_R].forEach((f,i)=>{const o=ctx.createOscillator();o.frequency.value=f;o.connect(m,0,i);o.start()});
+  g.gain.linearRampToValueAtTime(0.5,ctx.currentTime+0.5);
+  // raw PCM capture
+  const src=ctx.createMediaStreamSource(stream),sp=ctx.createScriptProcessor(4096,1,1),mute=ctx.createGain();mute.gain.value=0;
+  sp.onaudioprocess=e=>{if(!capturing)return;
+    if(!pcm.length)ev('pcm_first',{ctxTime:ctx.currentTime,playbackTime:e.playbackTime,baseLatency:ctx.baseLatency});
+    pcm.push(new Float32Array(e.inputBuffer.getChannelData(0)));pcmN+=4096;
+    if(pcm.length%50===0)ev('pcm_mark',{n:pcmN,ctxTime:ctx.currentTime})};
+  src.connect(sp);sp.connect(mute);mute.connect(ctx.destination);capturing=true;
+  // video recording
+  const types=['video/mp4','video/webm;codecs=vp8,opus','video/webm'];
+  const mime=types.find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t))||'';
+  let rec=null,chunks=[];
+  if(stream.getVideoTracks()[0]&&window.MediaRecorder){rec=new MediaRecorder(stream,mime?{mimeType:mime}:{});log.mime=rec.mimeType;
+    rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};rec.onstart=()=>ev('rec_start');ev('rec_call');rec.start(1000)}
+  $('rec').style.display='block';
+  T0=performance.now()+LEAD*1000;ev('schedule_t0',{t0:T0,ctxTime:ctx.currentTime});
+  async function finish(){
+    capturing=false;ev('end',{pcmN});g.gain.value=0;big.textContent='Saving…';sub.textContent='';
+    if(rec){await new Promise(r=>{rec.onstop=r;rec.stop()})}
+    try{
+      const all=new Float32Array(pcmN);let o=0;for(const c of pcm){all.set(c,o);o+=c.length}
+      await post('run.f32',all.buffer);
+      if(rec){const ext=(rec.mimeType||'').includes('mp4')?'mp4':'webm';await post('run.'+ext,new Blob(chunks,{type:rec.mimeType}))}
+      await post('run.json',JSON.stringify(log));
+      big.textContent='Done';sub.textContent='Saved. Press Esc and go back to Claude.'}
+    catch(e){big.textContent='Upload failed';sub.textContent=String(e)}
+    stream.getTracks().forEach(t=>t.stop());v.style.display='none';
+  }
+  (function tick(){
+    const t=(performance.now()-T0)/1000;
+    if(t<0){big.textContent=Math.ceil(-t);sub.textContent='Tap each green circle once, on the screen, as soon as it appears.';return requestAnimationFrame(tick)}
+    if(t>=total){dot.style.display='none';step.textContent='';bar.style.width='100%';$('rec').style.display='none';setTimeout(finish,800);return}
+    let acc=0,i=0;for(;i<S.length;i++){if(t<acc+S[i][0])break;acc+=S[i][0]}
+    const s=S[i];bar.style.width=(t/total*100)+'%';step.textContent=(i+1)+' / '+S.length;
+    if(i!==cur){cur=i;
+      if(s[1]==='tap'){big.textContent='';sub.textContent='';dot.style.display='flex';dot.style.left=s[2]+'%';dot.style.top=s[3]+'%';ev('tap_target',{i,x:s[2],y:s[3],dur:s[0]})}
+      else{dot.style.display='none';big.textContent=s[2];sub.textContent=s[3];ev('phase',{i,name:s[2],dur:s[0]})}}
+    requestAnimationFrame(tick);
+  })();
+  addEventListener('keydown',()=>ev('key'));
+}
+</script></body></html>

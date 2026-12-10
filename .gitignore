@@ -1,0 +1,9 @@
+experiments/*/out/*
+!experiments/*/out/.gitkeep
+*.f32
+*.wav
+*.mp4
+*.jpg
+*.npy
+__pycache__/
+.DS_Store
