@@ -19,6 +19,8 @@ def handle(d):
             if state['down']: send(Quartz.kCGEventLeftMouseUp, state['pos'], state['count'])
             send(Quartz.kCGEventMouseMoved, pos); time.sleep(0.015); send(Quartz.kCGEventLeftMouseDown, pos, count)
             state.update(down=True, pos=pos, count=count)
+        elif typ == 'move':
+            if not state['down']: send(Quartz.kCGEventMouseMoved, pos)
         elif typ == 'drag':
             if state['down']: send(Quartz.kCGEventLeftMouseDragged, pos, state['count']); state['pos'] = pos
         elif typ == 'up':
@@ -46,7 +48,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path == '/ev':
             try:
                 typ, pos = handle(json.loads(body))
-                if typ != 'drag': open(os.path.join(D, 'out', 'events.log'), 'a').write('%.3f %s %d %d\n' % (time.time(), typ, pos[0], pos[1]))
+                if typ not in ('drag', 'move'): open(os.path.join(D, 'out', 'events.log'), 'a').write('%.3f %s %d %d\n' % (time.time(), typ, pos[0], pos[1]))
                 self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
             except Exception as e:
                 self.send_response(500); self.end_headers(); self.wfile.write(str(e).encode())
