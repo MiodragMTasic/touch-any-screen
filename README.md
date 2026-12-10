@@ -46,3 +46,7 @@ Notes:
 - Supabase: account on the laptop, pair a phone by scanning a QR code, stream pointer events over Realtime.
 - Snap taps to the nearest clickable element using the macOS accessibility tree.
 - A desktop app that replaces the test pages.
+
+## Supabase
+
+`supabase/` holds the pairing layer: the laptop signs in (Supabase Auth, anonymous account), creates a row in `sessions` (Postgres + RLS, see `schema.sql`) and shows a QR code. The phone scans it and joins the same Supabase Realtime Broadcast channel; taps travel phone to laptop over that channel and the laptop hands them to the local click helper. The account is what a laptop's sessions and saved calibration (homography, tap offset) belong to, so any phone can be the camera. Run `schema.sql` in a project, enable anonymous sign-ins, open `pair.html` and paste the project URL and anon key.

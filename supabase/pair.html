@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Touch Any Screen - pair</title>
+<style>body{font:16px -apple-system,sans-serif;background:#111;color:#eee;margin:0;padding:24px;text-align:center}input,button{font:inherit;padding:10px 14px;border-radius:10px;border:0;margin:4px}button{background:#3ecf8e;font-weight:600}#log{font:13px ui-monospace,monospace;color:#9c9;white-space:pre-wrap;text-align:left;max-width:520px;margin:16px auto}img{background:#fff;padding:10px;border-radius:12px}</style>
+<h2>Touch Any Screen</h2>
+<div id="cfg"><input id="url" placeholder="Supabase project URL" size="34"><input id="key" placeholder="anon key" size="34"><button onclick="start()">Connect</button></div>
+<div id="main"></div><div id="log"></div>
+<script type="module">
+import {createClient} from 'https://esm.sh/@supabase/supabase-js@2';
+const q=new URLSearchParams(location.hash.slice(1)),log=t=>document.getElementById('log').textContent+=t+'\n';
+// Laptop: signs in (anonymous account), creates a session row, shows a QR. Phone: scans it, joins the same Realtime channel.
+// Taps travel phone -> laptop as Realtime Broadcast events {type,x,y}; the laptop forwards them to the local click helper.
+window.start=async()=>{
+  const url=q.get('u')||document.getElementById('url').value.trim(),key=q.get('k')||document.getElementById('key').value.trim();
+  const sb=createClient(url,key);document.getElementById('cfg').hidden=true;
+  const {data:{user},error}=await sb.auth.signInAnonymously();if(error)return log('sign-in failed: '+error.message);
+  const code=q.get('c');
+  if(!code){ // laptop
+    const pair=Math.random().toString(36).slice(2,8);
+    const {error:e}=await sb.from('sessions').insert({owner:user.id,pair_code:pair,screen_w:screen.width,screen_h:screen.height});
+    if(e)log('session row: '+e.message);
+    const link=location.href.split('#')[0]+'#u='+encodeURIComponent(url)+'&k='+encodeURIComponent(key)+'&c='+pair;
+    document.getElementById('main').innerHTML='<p>Scan with your phone</p><img src="https://api.qrserver.com/v1/create-qr-code/?size=240x240&data='+encodeURIComponent(link)+'"><p>code <b>'+pair+'</b></p>';
+    sb.channel('touch:'+pair).on('broadcast',{event:'tap'},({payload})=>{log('tap '+JSON.stringify(payload));
+      fetch('http://localhost:8769/ev',{method:'POST',body:JSON.stringify(payload)}).catch(()=>{})})
+      .on('broadcast',{event:'hello'},()=>log('phone connected')).subscribe(s=>log('laptop channel '+s));
+  }else{ // phone
+    const ch=sb.channel('touch:'+code);ch.subscribe(s=>{log('phone channel '+s);if(s==='SUBSCRIBED')ch.send({type:'broadcast',event:'hello',payload:{}})});
+    document.getElementById('main').innerHTML='<p>Paired to <b>'+code+'</b></p><button id="t">Send test tap</button>';
+    document.getElementById('t').onclick=()=>ch.send({type:'broadcast',event:'tap',payload:{type:'click',x:700,y:500}});
+  }
+};
+if(q.get('u'))start();
+</script>
