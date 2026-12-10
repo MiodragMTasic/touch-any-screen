@@ -187,9 +187,30 @@ function onTap(t,db){
     if(!ok)return;
     if(mode==='tapcal'&&waiter){const w=waiter;waiter=null;w({raw:[...sm],db});return}
     ripples.push({x:p[0],y:p[1],t:performance.now()});
-    if(live){const c={t:performance.now(),x:p[0],y:p[1]+yOff,db,hidden:document.hidden};clicks.push(c);
-      fetch('/ev',{method:'POST',body:JSON.stringify({x:c.x,y:c.y})}).catch(e=>log.errors.push('ev '+e));updateLive()}
+    if(live&&!press)startPress(p,db);
   },lag);
+}
+let press=null,lastClick=null,lastDragSend=0;
+const ev=o=>fetch('/ev',{method:'POST',body:JSON.stringify(o)}).catch(e=>log.errors.push('ev '+e));
+const curTip=()=>sm&&performance.now()-smT<250?[sm[0]+BIAS[0],sm[1]+BIAS[1]]:null;
+function beep(f,ms){try{const o=actx.createOscillator(),gn=actx.createGain();o.frequency.value=f;gn.gain.value=0.08;o.connect(gn);gn.connect(actx.destination);o.start();o.stop(actx.currentTime+ms/1000)}catch(e){}}
+// A tap presses the mouse down. Finger leaves quickly = click. Finger stays still = drag starts (beep), follows the finger, drops when still again.
+function startPress(p,db){const now=performance.now();let pos=[p[0],p[1]+yOff],count=1;
+  if(lastClick&&now-lastClick.t<650&&Math.hypot(pos[0]-lastClick.x,pos[1]-lastClick.y)<80){count=2;pos=[lastClick.x,lastClick.y]}
+  press={pos,count,anchor:[...p],t0:now,mode:'pending',db,path:0,hidden:document.hidden};ev({type:'down',x:pos[0],y:pos[1],count})}
+function endPress(at,kind){const now=performance.now(),p=press;press=null;ev({type:'up',x:at[0],y:at[1],count:p.count});
+  clicks.push({t:now,kind:kind==='click'?(p.count===2?'double':'click'):kind,x:p.pos[0],y:p.pos[1],x2:at[0],y2:at[1],path:Math.round(p.path),ms:Math.round(now-p.t0),db:p.db,hidden:p.hidden});
+  lastClick=kind==='click'&&p.count===1?{t:now,x:p.pos[0],y:p.pos[1]}:null;updateLive()}
+function pressUpdate(){if(!press)return;const now=performance.now(),cur=curTip();
+  if(press.mode==='pending'){
+    if(!cur||Math.hypot(cur[0]-press.anchor[0],cur[1]-press.anchor[1])>28)endPress(press.pos,'click');
+    else if(now-press.t0>450){press.mode='drag';press.last=[...cur];press.ref=[...cur];press.still=now;beep(1400,50)}
+    return}
+  if(!cur){if(now-smT>450){endPress(press.lastScr||press.pos,press.path>30?'drag':'hold');beep(900,50)}return}
+  const scr=[press.pos[0]+cur[0]-press.anchor[0],press.pos[1]+cur[1]-press.anchor[1]],step=Math.hypot(cur[0]-press.last[0],cur[1]-press.last[1]);
+  if(step>3&&now-lastDragSend>30){press.path+=step;press.last=[...cur];press.lastScr=scr;lastDragSend=now;ev({type:'drag',x:scr[0],y:scr[1]})}
+  if(Math.hypot(cur[0]-press.ref[0],cur[1]-press.ref[1])>14){press.ref=[...cur];press.still=now}
+  if(now-press.still>700){endPress(press.lastScr||press.pos,press.path>30?'drag':'hold');beep(900,50)}
 }
 function step(bg){
   if(!Hm||vid.currentTime===lastVT)return false;lastVT=vid.currentTime;
@@ -200,6 +221,7 @@ function step(bg){
     if(!best||(inside(p)&&!inside(best))){best=p;bestLm=lm}}
   seenNow=!!best;
   if(best){sm=sm&&now-smT<200?[sm[0]+0.6*(best[0]-sm[0]),sm[1]+0.6*(best[1]-sm[1])]:best;smT=now}
+  pressUpdate();
   return true;
 }
 function loop(){
@@ -209,7 +231,7 @@ function loop(){
   if(target){g.fillStyle='#2b6cff';g.beginPath();g.arc(target.x,target.y,55,0,7);g.fill();g.fillStyle='#fff';g.font='700 20px -apple-system';g.textAlign='center';g.fillText('TAP',target.x,target.y+7)}
   if(mode==='practice'&&seenNow&&sm){const p=[sm[0]+BIAS[0],sm[1]+BIAS[1]];if(inside(p)){g.strokeStyle='#35d07f';g.lineWidth=4;g.beginPath();g.arc(p[0],p[1],28,0,7);g.stroke()}}
   ripples=ripples.filter(r=>now-r.t<500);for(const r of ripples){const a=(now-r.t)/500;g.strokeStyle='rgba(255,255,255,'+(1-a)+')';g.lineWidth=5;g.beginPath();g.arc(r.x,r.y,20+70*a,0,7);g.stroke()}
-  $('hud').innerHTML=(mode==='practice'?'Practice: taps make a ripple under your finger. &nbsp; <b>L</b> = go live (taps become real clicks) &nbsp; <b>R</b> = recalibrate':mode==='tapcal'?'Tap each blue circle once, firmly':'')+
+  $('hud').innerHTML=(mode==='practice'?'Practice: taps make a ripple under your finger. &nbsp; <b>L</b> = go live (taps become real clicks, 5 min) &nbsp; <b>R</b> = recalibrate':mode==='tapcal'?'Tap each blue circle once, firmly':'')+
     ' &nbsp;·&nbsp; hand '+(seenNow?'<span class="ok">seen</span>':'<span class="bad">not seen</span>');
   const mw=260,mh=Math.round(260*vid.videoHeight/vid.videoWidth);if(mini.width!==mw){mini.width=mw;mini.height=mh}
   mg.drawImage(vid,0,0,mw,mh);if(bestLm){mg.strokeStyle='#35d07f';mg.lineWidth=1.5;for(const[a,b]of CONN){mg.beginPath();mg.moveTo(bestLm[a].x*mw,bestLm[a].y*mh);mg.lineTo(bestLm[b].x*mw,bestLm[b].y*mh);mg.stroke()}}
@@ -227,22 +249,22 @@ async function tapCal(){
 }
 function updateLive(){
   const left=Math.max(0,Math.round((liveEnd-performance.now())/1000)),c=clicks[clicks.length-1];
-  $('livetxt').innerHTML='<b style="color:#ff5d5d">LIVE</b> · taps on the screen are real clicks · '+left+'s left<br>clicks sent: '+clicks.length+(c?' · last at '+Math.round(c.x)+', '+Math.round(c.y):'')+' · thumps heard: '+heard+' · hand '+(seenNow?'seen':'not seen');
+  $('livetxt').innerHTML='<b style="color:#ff5d5d">LIVE</b> · taps on the screen are real clicks · '+left+'s left<br>actions: '+clicks.length+(c?' · last: '+c.kind+' at '+Math.round(c.x)+', '+Math.round(c.y):'')+' · thumps heard: '+heard+' · hand '+(seenNow?'seen':'not seen');
 }
 async function goLive(){
-  live=true;mode='live';liveEnd=performance.now()+180000;clicks=[];heard=0;
+  live=true;mode='live';liveEnd=performance.now()+300000;clicks=[];heard=0;
   if(document.exitFullscreen&&document.fullscreenElement)await document.exitFullscreen().catch(()=>{});else if(document.webkitExitFullscreen)document.webkitExitFullscreen();
   $('stage').style.display='none';$('ui').style.display='flex';$('intro').style.display='none';$('pick').style.display='none';$('livebox').style.display='block';
-  const iv=setInterval(()=>{updateLive();if(!live||performance.now()>liveEnd){clearInterval(iv);stopLive()}},500);
+  const iv=setInterval(()=>{pressUpdate();updateLive();if(!live||performance.now()>liveEnd){clearInterval(iv);stopLive()}},500);
 }
 let stopped=false;
 async function stopLive(){
-  if(stopped)return;stopped=true;live=false;mode='idle';
+  if(stopped)return;stopped=true;if(press)endPress(press.lastScr||press.pos,'hold');live=false;mode='idle';
   log.live={clicks,heard,frames,hiddenFrames,fps,BIAS,yOff,calW,calH};
   const ok=await post('result.json',JSON.stringify(log));
   $('livetxt').innerHTML=(ok?'Stopped. Saved.':'Stopped. <span class="bad">Upload failed</span>')+'<br>Clicks sent: '+clicks.length+'. Go back to Claude.';$('stop').style.display='none';
 }
-$('ui').insertAdjacentHTML('beforeend','<div id="livebox" style="display:none"><p id="livetxt" style="font-size:24px;line-height:1.6"></p><p style="font-size:19px;opacity:.8;max-width:760px">Now use the Mac by tapping the screen: open a new Safari window (Cmd+N), tap links, tabs, buttons.<br>Do not move the phone or the lid. It stops by itself after 3 minutes.</p><button id="stop" class="alt">Stop now</button></div>');
+$('ui').insertAdjacentHTML('beforeend','<div id="livebox" style="display:none"><p id="livetxt" style="font-size:24px;line-height:1.6"></p><p style="font-size:19px;opacity:.8;max-width:760px"><b>Tap</b> = click. <b>Two quick taps</b> on the same spot = double-click.<br><b>Drag:</b> press and keep your finger still until the high beep, slide, then hold still until the low beep to drop.<br>Do not move the phone or the lid. It stops by itself after 5 minutes.</p><button id="stop" class="alt">Stop now</button></div>');
 $('stop').onclick=stopLive;
 $('calib').onclick=async()=>{
   $('calib').disabled=true;
